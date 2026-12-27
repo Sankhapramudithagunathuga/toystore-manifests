@@ -1,0 +1,84 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: toystore-staging
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000 # the "node" user in the image
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: backend
+          image: docker.io/sankhagunathunga/toystore-backend:1ba5cbb9cbf5bfd47d6d524c4bfeb34690e62cd8
+          ports:
+            - containerPort: 3000
+          env:
+            - name: DATABASE_URL # the RDS address and password
+              valueFrom:
+                secretKeyRef:
+                  name: backend-database # made by hand, never saved in Git
+                  key: DATABASE_URL
+          volumeMounts:
+            - name: rds-ca
+              mountPath: /etc/rds
+              readOnly: true
+          startupProbe: # gives the app time to connect to the database
+            httpGet:
+              path: /health
+              port: 3000
+            periodSeconds: 5
+            failureThreshold: 20
+          readinessProbe: # sends customers only when the database works
+            httpGet:
+              path: /ready
+              port: 3000
+            periodSeconds: 10
+            timeoutSeconds: 6
+          livenessProbe: # restarts the container if the app hangs
+            httpGet:
+              path: /health
+              port: 3000
+            periodSeconds: 10
+            timeoutSeconds: 3
+          lifecycle:
+            preStop: # finish open requests before stopping
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: rds-ca # Amazon's certificate, proves that we talk to the real RDS
+          configMap:
+            name: rds-ca
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: toystore-staging
+spec:
+  type: ClusterIP # only reachable inside the cluster
+  selector:
+    app: backend
+  ports:
+    - port: 3000
+      targetPort: 3000
